@@ -18,6 +18,13 @@ AHORA = datetime.now(TZ)
 META, IDEAL = 2_600_000, 2_200_000
 ORIG, DEST = "MDE", "JFK"
 MAX_REGRESOS = 12          # consultas de regreso por corrida
+# Costo de 1 maleta de bodega de 23 kg, ida y vuelta, cuando la tarifa más barata no la incluye.
+# Fuente: páginas de reserva de Google Flights para esta ruta (27 nov 2026), salvo donde dice "estimado".
+MALETAS = {
+    "American": {"valor": 508_400, "fuente": "Google Flights (Basic Economy + 1.ª maleta)"},
+    "Avianca": {"valor": 690_000, "fuente": "Google Flights (1.ª maleta)"},
+    "COPA": {"valor": 450_000, "fuente": "estimado (Economy Basic no incluye maleta; Google no muestra el valor)"},
+}
 AEROLINEAS_EXTRA = ["LA", "B6", "DL", "UA", "NK", "DM", "AV", "CM", "AA"]
 NOMBRE_AL = {"LA": "LATAM", "B6": "JetBlue", "DL": "Delta", "UA": "United", "NK": "Spirit", "DM": "Arajet",
              "AV": "Avianca", "CM": "Copa", "AA": "American"}
@@ -277,12 +284,17 @@ for cid, c in estado["combos"].items():
     for o in c.get("opciones") or []:
         rg = estado["regresos"].get(f"{cid}|{o['clave']}")
         reg = rg["regreso"] if rg else None
-        precio = rg["precio"] if rg else o["precio"]
-        filas.append({"cid": cid, "c": c, "o": o, "rg": rg, "precio": precio, "cal": calificar(dict(o, precio=precio), reg)})
-filas.sort(key=lambda f: (f["precio"], -f["cal"]["nota"], f["o"]["min"]))
+        tarifa = rg["precio"] if rg else o["precio"]
+        m = MALETAS.get(o["aerolineas"])
+        precio = tarifa + m["valor"] if m else None
+        orden = precio if precio else tarifa + 700_000
+        filas.append({"cid": cid, "c": c, "o": o, "rg": rg, "tarifa": tarifa, "maleta": m["valor"] if m else None,
+                      "precio": precio, "orden": orden, "cal": calificar(dict(o, precio=orden), reg)})
+filas.sort(key=lambda f: (f["orden"], -f["cal"]["nota"], f["o"]["min"]))
 estado["resumen_cal"] = {f"{f['cid']}|{f['o']['clave']}": f["cal"] for f in filas}
 
-mejor = filas[0] if filas else None
+estado["maletas"] = MALETAS
+mejor = next((f for f in filas if f["precio"]), None)
 if mejor:
     estado["historial"].append({"t": AHORA.isoformat(timespec="minutes"), "mejor": mejor["precio"]})
     estado["historial"] = estado["historial"][-500:]
@@ -302,23 +314,23 @@ def fechas(c):
     return f"{int(c['ida'][8:])} → {int(c['vuelta'][8:])} may"
 
 L = []
-dentro = [f for f in filas if f["precio"] <= META]
+dentro = [f for f in filas if f["precio"] and f["precio"] <= META]
 prev_mejor = next((h["mejor"] for h in reversed(estado["historial"][:-1]) if h.get("mejor")), None)
 if mejor:
     m = estado["minimo"]
     nuevo_min = m["hora"] == AHORA.isoformat(timespec="minutes") and prev_mejor and mejor["precio"] < prev_mejor
     if nuevo_min:
-        L.append(f"🔥 Nuevo precio más bajo: {plata(mejor['precio'])} ida y vuelta con maleta")
+        L.append(f"🔥 Nuevo precio más bajo con maleta: {plata(mejor['precio'])} ida y vuelta")
     cambio = ""
     if prev_mejor:
         dif = mejor["precio"] - prev_mejor
         cambio = " · igual que antes" if dif == 0 else (f" · 🔻 bajó {plata(-dif)}" if dif < 0 else f" · 🔺 subió {plata(dif)}")
-    L.append(f"✈️ Nueva York (JFK) · {AHORA.strftime('%d/%m %I:%M %p').lower()} · mejor: {plata(mejor['precio'])} ({mejor['o']['aerolineas']}, {fechas(mejor['c'])}){cambio}")
-    L.append(f"{len(dentro)} opciones dentro del presupuesto de {plata(META)} (ida y vuelta, 1 persona, equipaje de mano + maleta de bodega).")
+    L.append(f"✈️ Nueva York (JFK) · {AHORA.strftime('%d/%m %I:%M %p').lower()} · mejor con maleta: {plata(mejor['precio'])} ({mejor['o']['aerolineas']}, {fechas(mejor['c'])}){cambio}")
+    L.append(f"{len(dentro)} opciones dentro de {plata(META)} (ida y vuelta, 1 persona, tarifa + maleta de 23 kg).")
     for k, f in enumerate((dentro or filas)[:3], 1):
         o = f["o"]
         esc = len(o["escalas"])
-        L.append(f"{k}. {plata(f['precio'])} · {fechas(f['c'])} · {o['aerolineas']} · ida {'directo' if not esc else str(esc) + ' escala' + ('s' if esc > 1 else '')}"
+        L.append(f"{k}. {plata(f['precio'])} (tarifa {plata(f['tarifa'])} + maleta) · {fechas(f['c'])} · {o['aerolineas']} · ida {'directo' if not esc else str(esc) + ' escala' + ('s' if esc > 1 else '')}"
                  + f" · {f['cal']['palabra']} ({str(f['cal']['nota']).replace('.0', '')}/5)")
     if not dentro:
         L.append(f"Todavía nada ≤ {plata(META)}. Faltan {plata(mejor['precio'] - META)}.")

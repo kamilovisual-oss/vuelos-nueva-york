@@ -55,17 +55,32 @@ def estrellas(n):
 combos = E.get("combos", {})
 regresos = E.get("regresos", {})
 cals = E.get("resumen_cal", {})
+MAL = E.get("maletas", {})
 
 filas = []
 for cid, c in combos.items():
     for o in c.get("opciones") or []:
         k = f"{cid}|{o['clave']}"
         rg = regresos.get(k)
-        filas.append({"cid": cid, "c": c, "o": o, "rg": rg, "precio": rg["precio"] if rg else o["precio"],
+        tarifa = rg["precio"] if rg else o["precio"]
+        m = MAL.get(o["aerolineas"])
+        precio = tarifa + m["valor"] if m else None
+        filas.append({"cid": cid, "c": c, "o": o, "rg": rg, "tarifa": tarifa, "maleta": m, "precio": precio,
+                      "orden": precio or tarifa + 700_000,
                       "cal": cals.get(k) or {"nota": 3, "palabra": "—", "motivos": []}})
-filas.sort(key=lambda f: (f["precio"], -f["cal"]["nota"], f["o"]["min"]))
-mejor = filas[0] if filas else None
-dentro = [f for f in filas if f["precio"] <= META]
+filas.sort(key=lambda f: (f["orden"], -f["cal"]["nota"], f["o"]["min"]))
+mejor = next((f for f in filas if f["precio"]), None)
+dentro = [f for f in filas if f["precio"] and f["precio"] <= META]
+
+def precio_txt(f):
+    return plata(f["precio"]) if f["precio"] else plata(f["tarifa"]) + " + maleta"
+
+def desglose(f):
+    if f["maleta"]:
+        est = " (estimado)" if "estimado" in f["maleta"]["fuente"] else ""
+        return f'Tarifa {plata(f["tarifa"])} + maleta {plata(f["maleta"]["valor"])}{est}'
+    return f'Tarifa {plata(f["tarifa"])} · costo de la maleta sin dato: confírmalo con la aerolínea'
+
 
 # ---------- héroe ----------
 if mejor:
@@ -90,7 +105,7 @@ if mejor:
     heroe = f'''
   <p class="kicker">Mejor precio ida y vuelta, con maleta de 23 kg</p>
   <p class="grande {clase(p)}">{plata(p)} <small>1 persona</small></p>
-  <p class="sub">{e(DIA.get(c["ida"], c["ida"]))} → {e(DIA.get(c["vuelta"], c["vuelta"]))} · {e(mejor["o"]["aerolineas"])} · {e(mejor["cal"]["palabra"])}</p>
+  <p class="sub"><b>{e(desglose(mejor))}</b><br>{e(DIA.get(c["ida"], c["ida"]))} → {e(DIA.get(c["vuelta"], c["vuelta"]))} · {e(mejor["o"]["aerolineas"])} · {e(mejor["cal"]["palabra"])}</p>
   <div class="escala" role="img" aria-label="Precio {plata(p)} frente al presupuesto {plata(META)}">
     <div class="zona z-ideal" style="width:{pos(IDEAL):.1f}%"></div>
     <div class="zona z-meta" style="left:{pos(IDEAL):.1f}%;width:{pos(META)-pos(IDEAL):.1f}%"></div>
@@ -105,7 +120,8 @@ else:
 # ---------- cuadrícula ----------
 mejor_combo = {}
 for f in filas:
-    mejor_combo.setdefault(f["cid"], f)
+    if f["cid"] not in mejor_combo or (f["precio"] and not mejor_combo[f["cid"]]["precio"]):
+        mejor_combo[f["cid"]] = f
 celdas = ['<div class="g-esq">Sale ↓ · Regresa →</div>'] + [f'<div class="g-col"><b>{e(n)}</b></div>' for _, n in REGRESOS]
 for s, sn in SALIDAS:
     celdas.append(f'<div class="g-fila"><b>{e(sn)}</b></div>')
@@ -118,6 +134,9 @@ for s, sn in SALIDAS:
             celdas.append('<div class="celda na"><span class="p">—</span></div>')
         else:
             es = f is mejor
+            if not f["precio"]:
+                celdas.append(f'<a href="#f-{cid}" class="celda na"><span class="p">{corto(f["tarifa"])}+</span><span class="m">sin dato de maleta</span></a>')
+                continue
             noches = (datetime.fromisoformat(r) - datetime.fromisoformat(s)).days
             celdas.append(f'<a href="#f-{cid}" class="celda {clase(f["precio"])}{" mejor" if es else ""}">'
                           + ('<span class="tag">Mejor</span>' if es else "")
@@ -125,9 +144,12 @@ for s, sn in SALIDAS:
 grid = "\n".join(celdas)
 
 # ---------- por aerolínea ----------
-als = sorted(E.get("aerolineas", {}).items(), key=lambda kv: kv[1]["precio"])
+def con_m(n, a):
+    m = MAL.get(n)
+    return a["precio"] + m["valor"] if m else None
+als = sorted(E.get("aerolineas", {}).items(), key=lambda kv: con_m(*kv) or kv[1]["precio"] + 700_000)
 filas_al = "".join(
-    f'<tr><td><b>{e(n)}</b></td><td class="num"><span class="pill {clase(a["precio"])}">{plata(a["precio"])}</span></td>'
+    f'<tr><td><b>{e(n)}</b></td><td class="num">{plata(a["precio"])}</td><td class="num">' + (f'<span class="pill {clase(con_m(n, a))}">{plata(con_m(n, a))}</span>' if con_m(n, a) else '<span class="mute">sin dato</span>') + '</td>'
     f'<td>{e(" → ".join(ciudad(x) for x in a["ruta"].split("-")))}</td>'
     f'<td>{e(DIA.get("2027-" + a["combo"][:5], "")).split(" may")[0]} → {e(DIA.get("2027-" + a["combo"][6:], ""))}</td></tr>'
     for n, a in als)
@@ -136,7 +158,7 @@ sin_txt = f'<p class="nota">Sin vuelos de ida y vuelta a JFK en una sola reserva
 aerolineas = f'''
 <section class="band" id="aerolineas">
   <h2>Precio más bajo por aerolínea</h2>
-  <div class="scroll"><table><thead><tr><th>Aerolínea</th><th class="num">Ida y vuelta</th><th>Ruta de ida</th><th>Fechas</th></tr></thead><tbody>{filas_al}</tbody></table></div>
+  <div class="scroll"><table><thead><tr><th>Aerolínea</th><th class="num">Tarifa más barata</th><th class="num">Con maleta</th><th>Ruta de ida</th><th>Fechas</th></tr></thead><tbody>{filas_al}</tbody></table></div>
   {sin_txt}
 </section>''' if als else ""
 
@@ -165,19 +187,20 @@ def tarjeta(n, f, abierta):
     reg = rg["regreso"] if rg else None
     ida = bloque("Ida", c["ida"], o)
     vuelta = bloque("Regreso", c["vuelta"], reg) if reg else '<div class="tramo vacio">El detalle del regreso se completa en la próxima revisión. El precio ya incluye ida y regreso.</div>'
-    chips = [f'<span class="cal {clase(f["precio"])}">{e(cal["palabra"])} · {estrellas(cal["nota"])}</span>']
+    chips = [f'<span class="cal {clase(f["precio"])}">{e(cal["palabra"])} · {estrellas(cal["nota"])}</span>',
+             f'<span class="{"" if f["maleta"] else "ojo"}">{e(desglose(f))}</span>']
     for m in cal.get("motivos", [])[:4]:
         ojo = any(w in m for w in ("corta", "noche", "encima", "más de"))
         chips.append(f'<span class="{"ojo" if ojo else ""}">{e(m[0].upper() + m[1:])}</span>')
     otros = ""
     if rg and rg.get("otros"):
         otros = "<h4>Otros regresos para esta misma ida</h4>" + "".join(
-            f'<div class="alt"><span class="ap">{plata(x["precio"])}</span><div class="lv"><b>{e(h12(x["segs"][0]["sale"]))} → {e(h12(x["segs"][-1]["llega"]))}</b> · {e(x["aerolineas"])}<span>{e(resumen_tramo(x))}</span></div></div>'
+            f'<div class="alt"><span class="ap">{plata(x["precio"] + (f["maleta"]["valor"] if f["maleta"] else 0))}</span><div class="lv"><b>{e(h12(x["segs"][0]["sale"]))} → {e(h12(x["segs"][-1]["llega"]))}</b> · {e(x["aerolineas"])}<span>{e(resumen_tramo(x))}</span></div></div>'
             for x in rg["otros"])
     otras_f = ""
     if f.get("otras_fechas"):
         otras_f = "<h4>Los mismos vuelos en otras fechas</h4><p class=\"fechas\">" + " ".join(
-            f'<a href="{e((x["rg"] or {}).get("url_reserva") or x["c"].get("url") or "#")}" target="_blank" rel="noopener">{e(DIA.get(x["c"]["ida"], "")[:-4])} → {e(DIA.get(x["c"]["vuelta"], "")[:-4])} · <b>{plata(x["precio"])}</b></a>'
+            f'<a href="{e((x["rg"] or {}).get("url_reserva") or x["c"].get("url") or "#")}" target="_blank" rel="noopener">{e(DIA.get(x["c"]["ida"], "")[:-4])} → {e(DIA.get(x["c"]["vuelta"], "")[:-4])} · <b>{precio_txt(x)}</b></a>'
             for x in f["otras_fechas"][:6]) + "</p>"
     url_r = (rg or {}).get("url_reserva") or c.get("url") or ""
     botones = f'<a class="btn" href="{e(url_r)}" target="_blank" rel="noopener">Ver precios y reservar en Google Flights</a>' if url_r.startswith("https://") else ""
@@ -186,11 +209,11 @@ def tarjeta(n, f, abierta):
     es_reco = f.get("reco") or any(x.get("reco") for x in f.get("otras_fechas", []))
     reco_tag = '<span class="sr">⭐ Mejor calificada</span>' if es_reco else ""
     return (f'<details class="op {clase(f["precio"])}"{" open" if abierta else ""}{anc}>'
-            f'<summary><span class="sn">{e(DIA.get(c["ida"], ""))} → {e(DIA.get(c["vuelta"], ""))} {reco_tag}</span><span class="sp"><b>{plata(f["precio"])}</b></span>'
+            f'<summary><span class="sn">{e(DIA.get(c["ida"], ""))} → {e(DIA.get(c["vuelta"], ""))} {reco_tag}</span><span class="sp"><b>{precio_txt(f)}</b></span>'
             f'<span class="sa">{e(o["aerolineas"])} · ida: {e(resumen_tramo(o))}' + (f' · regreso: {e(resumen_tramo(reg))}' if reg else "") + '</span>'
             f'<span class="sc">{e(cal["palabra"])} · {estrellas(cal["nota"])}</span></summary>'
             f'<div class="cuerpo"><div class="chips">{"".join(chips)}</div><div class="tramos">{ida}{vuelta}</div>{otras_f}{otros}{botones}'
-            f'<p class="nota">Revisado {e(hora12(visto)) if visto else "—"}. Precio total ida y vuelta para 1 persona, con equipaje de mano y 1 maleta de bodega.</p></div></details>')
+            f'<p class="nota">Revisado {e(hora12(visto)) if visto else "—"}. Total ida y vuelta para 1 persona: tarifa más barata (incluye equipaje de mano) + 1 maleta de bodega de 23 kg. En Google Flights verás la tarifa sola; la maleta se agrega al comprar o se elige una tarifa que ya la incluya.</p></div></details>')
 
 def clave_grupo(f):
     r = f["rg"]["regreso"]["clave"] if f["rg"] else "?"
@@ -254,7 +277,8 @@ ayuda = f'''
 <section class="band suave" id="ayuda">
   <details class="info"><summary>¿Cómo leer esta página?</summary>
   <div class="cuerpo">
-    <p><b>Qué incluye el precio.</b> Es el total de ida y vuelta para 1 persona, en pesos con impuestos, con 1 equipaje de mano y 1 maleta de bodega. Google Flights suma el costo de las maletas cuando la tarifa no las trae.</p>
+    <p><b>Qué incluye el precio.</b> Es el total de ida y vuelta para 1 persona, en pesos con impuestos: la tarifa más barata (que ya trae el equipaje de mano) más 1 maleta de bodega de 23 kg. En esta ruta las tarifas más baratas no incluyen la maleta, por eso se suma aparte. Costo de la maleta ida y vuelta: {"; ".join(f"{n.title() if n.isupper() else n} {plata(v['valor'])} ({v['fuente']})" for n, v in MAL.items())}.</p>
+    <p><b>Al comprar.</b> Puedes pagar la tarifa más barata y agregar la maleta, o elegir una tarifa que ya la traiga (Avianca Classic, Copa Classic, American Main Cabin). Compara las dos en la página de la aerolínea y quédate con la más barata.</p>
     <p><b>Fechas.</b> Salida entre el 2 y el 6 de mayo y regreso entre el 15 y el 19 de mayo de 2027, para viajes de 12 a 14 noches. Si la salida es después del 4 de mayo, el regreso es desde el 17.</p>
     <p><b>Colores.</b> Verde oscuro: excelente (hasta {corto(IDEAL)}). Verde claro: dentro del presupuesto (hasta {corto(META)}). Sin color: por encima del presupuesto.</p>
     <p><b>Calificación de 1 a 5.</b> Parte de 5 y baja medio punto por cada escala, por vuelos de más de 13 horas, por escalas de noche o de más de 8 horas, y si el precio pasa de {corto(IDEAL)}. Baja un punto si la conexión en el primer aeropuerto de Estados Unidos dura menos de 2 h 30 min, porque ahí se pasa migración y se recoge la maleta.</p>
@@ -361,7 +385,7 @@ table{{width:100%;border-collapse:collapse;font-size:14px}}th,td{{text-align:lef
 .gmeta{{position:absolute;right:16px;transform:translateY(-120%);font-size:12.5px;color:var(--meta);font-weight:600}}
 .gpie{{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);margin-top:6px}}
 .suave{{background:var(--card);border-block:1px solid var(--line)}}
-.nota{{color:var(--mute);font-size:14px;margin:8px 0 0}}
+.mute{{color:var(--mute)}}.nota{{color:var(--mute);font-size:14px;margin:8px 0 0}}
 footer{{color:var(--mute);font-size:13.5px}}
 .scroll{{overflow-x:auto}}
 .fechas{{display:flex;flex-wrap:wrap;gap:8px;margin:0}}.fechas a{{border:1px solid var(--line);border-radius:10px;padding:6px 10px;color:var(--ink);text-decoration:none;font-size:14px;min-height:36px;display:inline-flex;align-items:center;gap:4px}}.fechas a:focus-visible{{outline:3px solid var(--sky)}}
@@ -383,7 +407,7 @@ footer{{color:var(--mute);font-size:13.5px}}
 {grafica}
 {ayuda}
 <footer class="band">
-  <p>Precios de Google Flights para todas las aerolíneas que venden Medellín → JFK en una sola reserva, en pesos con impuestos. Cambian a toda hora: confirma el precio antes de pagar.</p>
+  <p>Tarifas de Google Flights para todas las aerolíneas que venden Medellín → JFK en una sola reserva, en pesos con impuestos, más el costo de la maleta de bodega. Cambian a toda hora: confirma el precio antes de pagar.</p>
   <p>{FIN_TXT}</p>
 </footer>
 </div><script>{{
