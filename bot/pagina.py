@@ -263,12 +263,7 @@ ayuda = f'''
 </section>'''
 
 act = E.get("actualizado")
-prox = ""
-if act:
-    d = datetime.fromisoformat(act)
-    n = (d + timedelta(hours=1)).replace(minute=41)
-    if n - d > timedelta(minutes=75): n -= timedelta(hours=1)
-    prox = f" · próxima revisión hacia las {hora12(n.isoformat())}"
+prox = " · se revisa cada hora"
 ok = E.get("ultima_ok")
 viejo = ok and act and ok != act
 
